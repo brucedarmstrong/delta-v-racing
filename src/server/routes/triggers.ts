@@ -4,6 +4,7 @@ import type { TaskResponse } from '@devvit/scheduler';
 import { context, redis, reddit } from '@devvit/web/server';
 import { createPost } from '../core/post';
 import { removeCommunityTrackByPostId, toPostFullname } from '../core/trackCleanup';
+import { publishDailyTrackPost, todayDateStr } from '../core/dailyPost';
 
 export const triggers = new Hono();
 
@@ -73,6 +74,29 @@ triggers.post('/cleanup-deleted-posts', async (c) => {
   }
 
   console.log(`[cleanup] checked=${checked} removed=${removed}`);
+  return c.json<TaskResponse>({});
+});
+
+// Nightly catch-up for tracks scheduled ahead of time. reassignDailySchedule
+// (api.ts) skips posting immediately when a track is picked for a future
+// date, so mods can queue up the schedule without spoiling/announcing days
+// early — this fires once that date's daily:schedule slot is actually
+// "today" and creates the announcement post if it doesn't exist yet.
+triggers.post('/publish-daily-track', async (c) => {
+  const today = todayDateStr();
+  const trackId = await redis.hGet('daily:schedule', today);
+  if (!trackId) return c.json<TaskResponse>({});
+
+  const alreadyPosted = await redis.hGet('daily:post', today);
+  if (alreadyPosted) return c.json<TaskResponse>({});
+
+  try {
+    await publishDailyTrackPost(trackId, today);
+    console.log(`[daily-track] published post for ${today}: trackId=${trackId}`);
+  } catch (error) {
+    console.error(`[daily-track] failed to publish post for ${today}: ${error}`);
+  }
+
   return c.json<TaskResponse>({});
 });
 

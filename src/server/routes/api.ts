@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { context, redis, reddit } from '@devvit/web/server';
+import { publishDailyTrackPost, todayDateStr } from '../core/dailyPost';
 import type {
   AiGhostRequest,
   AiGhostResponse,
@@ -538,7 +539,7 @@ api.post('/track', async (c) => {
     return c.json<ErrorResponse>({ status: 'error', message: 'Invalid JSON body' }, 400);
   }
 
-  const { name, data } = body;
+  const { name, data, postAsUser } = body;
   if (!name || !data) {
     return c.json<ErrorResponse>({ status: 'error', message: 'Missing required fields' }, 400);
   }
@@ -562,20 +563,38 @@ api.post('/track', async (c) => {
   const id = `${username}_${uploadedAt}`;
 
   // Create a Reddit post for this track so it can be upvoted individually.
+  // postAsUser is an explicit, per-upload opt-in (see the checkbox in
+  // TrackSelect's draft card) — Reddit's user-actions policy requires this to
+  // be a distinct manual choice, never a default or automatic behavior.
+  // userGeneratedContent is required by Reddit for runAs:'USER' custom posts
+  // (safety/compliance review). Until this app version is approved for user
+  // actions, runAs:'USER' silently falls back to the app account for anyone
+  // but the app owner (Reddit's playtest behavior) — see dailyPost.ts for how
+  // a track's own postAsUser post gets reused, not reposted, if it's later
+  // promoted to Daily.
   const subreddit = await reddit.getSubredditByName(context.subredditName!);
   const post = await subreddit.submitCustomPost({
     title:    `${name.trim()} — by u/${username}`,
     postData: { trackId: id, trackName: name.trim(), author: username },
+    ...(postAsUser ? {
+      runAs: 'USER' as const,
+      userGeneratedContent: { text: `Community track "${name.trim()}" for Delta-V Racing.` },
+    } : {}),
   });
   const postUrl = `https://www.reddit.com${post.permalink}`;
 
-  const record = JSON.stringify({ id, name: name.trim(), author: username, uploadedAt, data, postUrl });
+  const record = JSON.stringify({
+    id, name: name.trim(), author: username, uploadedAt, data, postUrl,
+    postAsUser: !!postAsUser,
+  });
   await redis.set(`track:${id}`, record);
   await redis.zAdd('tracks:community', { score: uploadedAt, member: id });
   await redis.set(nameKey, id);
   await redis.set(`track-post:${post.id}`, id);
 
-  return c.json<UploadTrackResponse>({ type: 'upload_track', id, author: username, uploadedAt, postUrl });
+  return c.json<UploadTrackResponse>({
+    type: 'upload_track', id, author: username, uploadedAt, postUrl, postAsUser: !!postAsUser,
+  });
 });
 
 api.post('/seed-tracks', async (c) => {
@@ -840,7 +859,10 @@ api.delete('/community-track/:id', async (c) => {
   // short of a mod noticing and manually clearing that date.
   const schedule    = await redis.hGetAll('daily:schedule') as Record<string, string>;
   const staleDates  = Object.entries(schedule).filter(([, trackId]) => trackId === id).map(([date]) => date);
-  if (staleDates.length > 0) await redis.hDel('daily:schedule', staleDates);
+  if (staleDates.length > 0) {
+    await redis.hDel('daily:schedule', staleDates);
+    await redis.hDel('daily:post', staleDates);
+  }
 
   if (postUrl) {
     try {
@@ -862,6 +884,16 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // Atomic move/swap/assign for the daily:schedule hash. If toDate is already
 // occupied by a different track and fromDate is given, the occupant is bumped
 // back to fromDate (swap) instead of being silently dropped from the schedule.
+//
+// fromDate distinguishes a fresh selection from a reschedule: when it's given,
+// this is just moving a track that's already Daily to a different date, so its
+// existing announcement post (if any) stays as-is. When it's omitted, the
+// track is newly becoming Daily (a community/draft track being picked, or a
+// mod's draft going direct-to-Daily) and — unless toDate is still in the
+// future — gets a brand new announcement post immediately. A future toDate is
+// deliberately *not* posted yet (mods schedule tracks ahead of time and
+// shouldn't spoil/announce them early); the nightly publish-daily-track
+// scheduled task (triggers.ts) catches those up once their date arrives.
 async function reassignDailySchedule(trackId: string, toDate: string, fromDate?: string): Promise<void> {
   const occupant = await redis.hGet('daily:schedule', toDate);
   if (occupant && occupant !== trackId) {
@@ -870,6 +902,10 @@ async function reassignDailySchedule(trackId: string, toDate: string, fromDate?:
     await redis.hDel('daily:schedule', [fromDate]);
   }
   await redis.hSet('daily:schedule', { [toDate]: trackId });
+
+  if (!fromDate && toDate <= todayDateStr()) {
+    await publishDailyTrackPost(trackId, toDate);
+  }
 }
 
 api.post('/daily-schedule/reassign', async (c) => {
@@ -904,6 +940,7 @@ api.delete('/daily-schedule/:date', async (c) => {
 
   const { date } = c.req.param();
   await redis.hDel('daily:schedule', [date]);
+  await redis.hDel('daily:post', [date]);
   return c.json<DailyScheduleRemoveResponse>({ type: 'daily_schedule_remove', date });
 });
 
@@ -952,7 +989,10 @@ api.get('/daily-tracks', async (c) => {
   }
 
   const trackIds = dateEntries.map(([, id]) => id);
-  const raws = await redis.mGet(trackIds.map(id => `track:${id}`));
+  const [raws, dailyPosts] = await Promise.all([
+    redis.mGet(trackIds.map(id => `track:${id}`)),
+    redis.hGetAll('daily:post') as Promise<Record<string, string>>,
+  ]);
 
   const entries: DailyTrackEntry[] = [];
   dateEntries.forEach(([date, trackId], i) => {
@@ -960,7 +1000,11 @@ api.get('/daily-tracks', async (c) => {
     if (!raw) return;
     try {
       const r = JSON.parse(raw) as { name: string; author: string; postUrl?: string };
-      entries.push({ date, trackId, name: r.name, author: r.author, postUrl: r.postUrl });
+      // The per-date Daily announcement post takes priority over the track's
+      // own (community-upload) post, since that's what actually corresponds
+      // to this date's schedule entry — falls back for entries scheduled
+      // before this per-date tracking existed.
+      entries.push({ date, trackId, name: r.name, author: r.author, postUrl: dailyPosts[date] ?? r.postUrl });
     } catch { /* skip corrupt records */ }
   });
 
@@ -1294,17 +1338,31 @@ async function pointsTotalsForTracks(trackIds: string[]): Promise<Map<string, { 
   return totals;
 }
 
+const OVERALL_LEADERBOARD_PAGE_SIZE = 25;
+
 api.get('/leaderboard/overall', async (c) => {
   // Discover all tracks that have at least one ghost uploaded.
   const trackIds = await redis.hKeys('lb:tracks');
   const totals = await pointsTotalsForTracks(trackIds);
 
-  // Sort highest points first.
+  // Sort highest points first; tie-break on username so page boundaries are
+  // stable across requests instead of drifting with Map iteration order.
   const sorted: OverallLeaderboardEntry[] = [...totals.entries()]
     .map(([username, { points, tracksPlayed }]) => ({ username, points, tracksPlayed }))
-    .sort((a, b) => b.points - a.points);
+    .sort((a, b) => b.points - a.points || a.username.localeCompare(b.username));
 
-  return c.json<OverallLeaderboardResponse>({ type: 'overall_leaderboard', entries: sorted });
+  const rawPage = Number(c.req.query('page'));
+  const page = Number.isInteger(rawPage) && rawPage >= 0 ? rawPage : 0;
+  const start = page * OVERALL_LEADERBOARD_PAGE_SIZE;
+  const entries = sorted.slice(start, start + OVERALL_LEADERBOARD_PAGE_SIZE);
+
+  return c.json<OverallLeaderboardResponse>({
+    type: 'overall_leaderboard',
+    entries,
+    page,
+    pageSize: OVERALL_LEADERBOARD_PAGE_SIZE,
+    total: sorted.length,
+  });
 });
 
 // ── Profile stats ─────────────────────────────────────────────────────────────

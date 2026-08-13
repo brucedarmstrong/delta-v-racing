@@ -71,6 +71,9 @@ export type OverallLeaderboardEntry = {
 export type OverallLeaderboardResponse = {
   type: "overall_leaderboard";
   entries: OverallLeaderboardEntry[];
+  page: number;
+  pageSize: number;
+  total: number;
 };
 
 // ── Race ghost composition ────────────────────────────────────────────────────
@@ -112,6 +115,11 @@ export type UploadTrackRequest = {
   name: string;
   // JSON: { startX, startY, pieces: PlacedPiece[], markers: TrackMarker[] }
   data: string;
+  // Opt-in, defaults to false: submit the Reddit post from the uploader's own
+  // account (Reddit's "user actions" capability) instead of the app account.
+  // Requires the uploader's explicit consent per request — see the checkbox
+  // in TrackSelect's draft card.
+  postAsUser?: boolean;
 };
 
 export type UploadTrackResponse = {
@@ -119,7 +127,8 @@ export type UploadTrackResponse = {
   id: string;
   author: string;
   uploadedAt: number;
-  postUrl: string; // permalink of the newly created Reddit post
+  postUrl: string;     // permalink of the newly created Reddit post
+  postAsUser: boolean; // whether the post above was actually submitted as the author
 };
 
 export type CommunityTracksResponse = {

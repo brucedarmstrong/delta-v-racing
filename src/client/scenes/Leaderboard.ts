@@ -15,6 +15,9 @@ export class Leaderboard extends Scene {
   private helpText:  Phaser.GameObjects.Text     | null = null;
   private listEl:    HTMLElement | null = null;
   private helpOverlayEl: HTMLElement | null = null;
+  private page = 0;
+  private pageSize = 25;
+  private total = 0;
 
   constructor() { super('Leaderboard'); }
 
@@ -53,10 +56,19 @@ export class Leaderboard extends Scene {
       this.scene.start('ModeSelect');
     });
 
+    this.loadPage();
+  }
+
+  private loadPage(): void {
     this.showLoading();
-    fetch('/api/leaderboard/overall')
+    fetch(`/api/leaderboard/overall?page=${this.page}`)
       .then(r => r.json() as Promise<OverallLeaderboardResponse>)
-      .then(json => this.buildList(json.entries))
+      .then(json => {
+        this.page = json.page;
+        this.pageSize = json.pageSize;
+        this.total = json.total;
+        this.buildList(json.entries);
+      })
       .catch(() => this.showError());
   }
 
@@ -170,6 +182,7 @@ export class Leaderboard extends Scene {
     el.appendChild(hdr);
 
     entries.forEach((entry, i) => {
+      const rank = this.page * this.pageSize + i + 1;
       const isMe = entry.username === username;
       const row = document.createElement('div');
       row.style.cssText = [
@@ -182,9 +195,9 @@ export class Leaderboard extends Scene {
         'font:14px Arial', 'align-items:center',
       ].join(';');
 
-      const rankColor = i === 0 ? '#ffd700' : i === 1 ? '#c0c0c0' : i === 2 ? '#cd7f32' : '#555588';
+      const rankColor = rank === 1 ? '#ffd700' : rank === 2 ? '#c0c0c0' : rank === 3 ? '#cd7f32' : '#555588';
       const cells = [
-        { text: String(i + 1),              color: rankColor,  bold: i < 3 },
+        { text: String(rank),               color: rankColor,  bold: rank <= 3 },
         { text: entry.username,             color: isMe ? '#ccccff' : '#e8e8ff', bold: isMe },
         { text: String(entry.points),       color: '#88ccff',  bold: false },
         { text: String(entry.tracksPlayed), color: '#888899',  bold: false },
@@ -199,8 +212,41 @@ export class Leaderboard extends Scene {
       el.appendChild(row);
     });
 
+    el.appendChild(this.buildPagerRow());
+
     document.body.appendChild(el);
     this.listEl = el;
+  }
+
+  private buildPagerRow(): HTMLElement {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:16px;padding:16px 0 4px;';
+
+    const totalPages = Math.max(1, Math.ceil(this.total / this.pageSize));
+    const mkBtn = (label: string, disabled: boolean, onClick: () => void): HTMLButtonElement => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.disabled = disabled;
+      b.style.cssText = [
+        'background:#12122a', `border:1px solid #${BORDER.toString(16).padStart(6, '0')}`,
+        'border-radius:6px', 'color:#aaaaee', 'font:13px Arial', 'padding:6px 14px',
+        disabled ? 'opacity:0.35;cursor:default;' : 'cursor:pointer;',
+      ].join(';');
+      if (!disabled) b.addEventListener('click', onClick);
+      return b;
+    };
+
+    const label = document.createElement('div');
+    label.textContent = `Page ${this.page + 1} of ${totalPages}`;
+    label.style.cssText = 'color:#555588;font:13px Arial;min-width:110px;text-align:center;';
+
+    const prevBtn = mkBtn('‹ Prev', this.page <= 0, () => { this.page -= 1; this.loadPage(); });
+    const nextBtn = mkBtn('Next ›', (this.page + 1) * this.pageSize >= this.total, () => { this.page += 1; this.loadPage(); });
+
+    row.appendChild(prevBtn);
+    row.appendChild(label);
+    row.appendChild(nextBtn);
+    return row;
   }
 
   private makeContainer(): HTMLElement {

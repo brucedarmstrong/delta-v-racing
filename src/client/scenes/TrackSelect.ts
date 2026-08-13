@@ -941,6 +941,26 @@ export class TrackSelect extends Scene {
     const aiStatusEl = document.createElement('div');
     aiStatusEl.style.cssText = 'font:11px Arial,sans-serif;color:#ffaa44;display:none;margin-top:2px;';
 
+    // Explicit, unchecked-by-default opt-in: Reddit's user-actions policy
+    // requires posting on the uploader's behalf to be a distinct manual
+    // choice, never a default. See postAsUser handling in api.ts's /track
+    // route and dailyPost.ts for what this enables later (the post is reused,
+    // not reposted, if this track is ever promoted to Daily).
+    const postAsUserRow = document.createElement('label');
+    postAsUserRow.style.cssText = [
+      'display:flex', 'align-items:center', 'gap:6px', 'margin-top:2px',
+      'font:11px Arial,sans-serif', 'color:#8888bb', 'cursor:pointer', 'user-select:none',
+    ].join(';');
+    const postAsUserCheckbox = document.createElement('input');
+    postAsUserCheckbox.type = 'checkbox';
+    postAsUserCheckbox.style.cssText = 'margin:0;cursor:pointer;flex-shrink:0;';
+    const postAsUserLabel = document.createElement('span');
+    postAsUserLabel.textContent = username
+      ? `Post as u/${username} (instead of the app account)`
+      : 'Post from my account (instead of the app account)';
+    postAsUserRow.appendChild(postAsUserCheckbox);
+    postAsUserRow.appendChild(postAsUserLabel);
+
     btnRow.appendChild(playBtn);
     btnRow.appendChild(editBtn);
     btnRow.appendChild(deleteBtn);
@@ -950,6 +970,7 @@ export class TrackSelect extends Scene {
     info.appendChild(date);
     info.appendChild(btnRow);
     info.appendChild(uploadBtn);
+    info.appendChild(postAsUserRow);
     info.appendChild(aiStatusEl);
 
     card.appendChild(canvas);
@@ -1086,6 +1107,8 @@ export class TrackSelect extends Scene {
         if (uploadBtn.disabled) return;
         const cardBtns = [playBtn, editBtn, deleteBtn, uploadBtn];
         for (const b of cardBtns) b.disabled = true;
+        postAsUserCheckbox.disabled = true;
+        const postAsUser = postAsUserCheckbox.checked;
 
         uploadBtn.innerHTML = '';
         const spinner = document.createElement('span');
@@ -1109,6 +1132,7 @@ export class TrackSelect extends Scene {
 
         const restoreOnError = async (res?: Response) => {
           for (const b of cardBtns) b.disabled = false;
+          postAsUserCheckbox.disabled = false;
           uploadBtn.innerHTML = '';
           uploadBtn.textContent = '↑ Upload to Community';
           if (res) {
@@ -1162,7 +1186,7 @@ export class TrackSelect extends Scene {
             const uploadRes = await fetch('/api/track', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: entry.name, data }),
+              body: JSON.stringify({ name: entry.name, data, postAsUser }),
             });
             if (!uploadRes.ok) { await restoreOnError(uploadRes); return; }
             const json = await uploadRes.json() as { id: string; postUrl: string };
