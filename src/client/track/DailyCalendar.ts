@@ -2,6 +2,9 @@
 // uses Pointer Events (not HTML5 dragstart/drop, which never fire on touch),
 // and every drag gesture has a tap-tap equivalent (select a chip/day, then tap
 // the target day) since precise dragging is failure-prone on small touchscreens.
+// An assigned day can also be long-pressed to "pick it up" without dragging —
+// the only way to move a track across a month boundary, since an actual drag
+// can't survive the grid re-render triggered by month navigation.
 
 import {
   fetchDailyTracks, fetchMineTracks, fetchCommunityTracks,
@@ -10,6 +13,7 @@ import {
 import type { DailyTrackEntry, MineTrackMeta, CommunityTrackMeta } from '../../shared/api';
 
 const DRAG_THRESHOLD = 10; // px of movement before a pointerdown counts as a drag, not a tap
+const LONG_PRESS_MS = 450; // hold-still duration on an assigned day that "picks it up" for a cross-month move
 
 type Selection =
   | { kind: 'cell';       date: string }              // moving an already-scheduled day
@@ -92,8 +96,32 @@ export function showDailyCalendarDialog(onClose?: () => void): void {
   ].join(';');
 
   const hint = document.createElement('div');
-  hint.textContent = 'Tap a track below, then tap a day — or drag it onto one. Drag an assigned day to move it.';
+  hint.textContent = 'Tap a track below, then tap a day — or drag it onto one. Drag an assigned day to move it within a month, or hold it down to pick it up, browse to another month, and tap a day to drop it there.';
   hint.style.cssText = 'font:11px Arial,sans-serif;color:#667799;text-align:center;';
+
+  // Shown while a "picked up" (long-press) selection is pending, since the
+  // grid highlight itself only survives while the picked-up day is still in
+  // view — this is the only indication left once the mod navigates months.
+  const movingBanner = document.createElement('div');
+  movingBanner.style.cssText = [
+    'display:none', 'align-items:center', 'justify-content:space-between',
+    'gap:8px', 'background:#22224a', 'border:1px solid #6666cc', 'border-radius:6px',
+    'padding:6px 10px',
+  ].join(';');
+  const movingText = document.createElement('div');
+  movingText.style.cssText = [
+    'font:bold 12px Arial,sans-serif', 'color:#ffee88', 'overflow:hidden',
+    'text-overflow:ellipsis', 'white-space:nowrap',
+  ].join(';');
+  const movingCancel = document.createElement('button');
+  movingCancel.textContent = 'Cancel';
+  movingCancel.style.cssText = [
+    'background:none', 'border:1px solid #6666cc', 'border-radius:4px', 'flex:none',
+    'color:#ccddff', 'font:11px Arial,sans-serif', 'padding:2px 8px', 'cursor:pointer',
+  ].join(';');
+  movingCancel.addEventListener('click', () => { selection = null; highlightSelection(); });
+  movingBanner.appendChild(movingText);
+  movingBanner.appendChild(movingCancel);
 
   const sourceWrap = document.createElement('div');
   sourceWrap.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
@@ -138,6 +166,7 @@ export function showDailyCalendarDialog(onClose?: () => void): void {
 
   card.appendChild(headerRow);
   card.appendChild(monthNavRow);
+  card.appendChild(movingBanner);
   card.appendChild(gridEl);
   card.appendChild(viewedNameEl);
   card.appendChild(hint);
@@ -320,6 +349,14 @@ export function showDailyCalendarDialog(onClose?: () => void): void {
         chipEl.style.outline = isSel ? '2px solid #ffcc44' : 'none';
       }
     }
+    updateMovingBanner();
+  }
+
+  function updateMovingBanner(): void {
+    if (!selection) { movingBanner.style.display = 'none'; return; }
+    const label = selection.kind === 'cell' ? (schedule.get(selection.date)?.name ?? 'track') : selection.name;
+    movingText.textContent = `Moving "${label}" — browse to a month and tap a day to drop it there`;
+    movingBanner.style.display = 'flex';
   }
 
   // ── Commit (shared by drag drop and tap-tap) ───────────────────────────────
@@ -352,20 +389,32 @@ export function showDailyCalendarDialog(onClose?: () => void): void {
   // ── Interaction: tap-tap + pointer drag, unified ───────────────────────────
 
   function wireCellInteraction(cell: HTMLElement, date: string, occupied: boolean): void {
-    let dragging = false, moved = false, startX = 0, startY = 0, ghost: HTMLElement | null = null;
+    let dragging = false, moved = false, pickedUp = false, startX = 0, startY = 0, ghost: HTMLElement | null = null;
+    let longPressTimer: ReturnType<typeof setTimeout> | null = null;
 
     const isRmBtn = (e: Event) => (e.target as HTMLElement).closest('[data-rm-btn]') !== null;
+    const clearLongPress = () => { if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; } };
 
     cell.addEventListener('pointerdown', (e) => {
       if (!occupied || isRmBtn(e)) return; // empty days are drop targets only; let the ✕ handle its own click
-      startX = e.clientX; startY = e.clientY; moved = false; dragging = true;
+      startX = e.clientX; startY = e.clientY; moved = false; pickedUp = false; dragging = true;
       cell.setPointerCapture(e.pointerId);
+      // Holding still (no drag movement) past LONG_PRESS_MS "picks up" this day
+      // for a tap-tap move — the only way to move a track into a different
+      // month, since an actual drag can't cross a month-nav re-render.
+      longPressTimer = setTimeout(() => {
+        if (moved) return;
+        pickedUp = true;
+        selection = { kind: 'cell', date };
+        highlightSelection();
+      }, LONG_PRESS_MS);
     });
     cell.addEventListener('pointermove', (e) => {
       if (!dragging) return;
       const dx = e.clientX - startX, dy = e.clientY - startY;
       if (!moved && Math.hypot(dx, dy) > DRAG_THRESHOLD) {
         moved = true;
+        clearLongPress();
         selection = { kind: 'cell', date };
         highlightSelection();
         ghost = mkGhost(schedule.get(date)?.name ?? '');
@@ -375,21 +424,41 @@ export function showDailyCalendarDialog(onClose?: () => void): void {
     cell.addEventListener('pointerup', (e) => {
       if (isRmBtn(e)) return;
       dragging = false;
+      clearLongPress();
       if (moved && ghost) {
         ghost.remove(); ghost = null;
         const dropDate = dateAtPoint(e.clientX, e.clientY);
         if (dropDate) { selection = { kind: 'cell', date }; void commitTo(dropDate); }
         return;
       }
-      // Plain tap. A pending chip (draft/community) selection still commits
-      // on tap — that's the "tap a track, then tap a day" assign flow. But a
-      // plain tap on one day then another never swaps/moves anything; that's
-      // drag-only now, so mods can tap around to compare full names (below
-      // the calendar) without accidentally rearranging the schedule.
-      if (selection && selection.kind !== 'cell') { void commitTo(date); return; }
+      if (pickedUp) {
+        // The long-press already selected this day; wait for the follow-up
+        // tap (possibly after browsing to another month) to place it.
+        pickedUp = false;
+        return;
+      }
+      // Plain tap with a pending selection (a chip, or a day picked up via
+      // long-press elsewhere) commits it here — tapping the picked-up day
+      // itself again cancels instead of a no-op move onto itself.
+      if (selection) {
+        if (selection.kind === 'cell' && selection.date === date) {
+          selection = null;
+          highlightSelection();
+          return;
+        }
+        void commitTo(date);
+        return;
+      }
+      // No pending selection: a plain tap just inspects the day's full name
+      // (below the calendar) without rearranging anything.
       viewedDate = viewedDate === date ? null : date;
       renderViewedName();
       highlightSelection();
+    });
+    cell.addEventListener('pointercancel', () => {
+      dragging = false; pickedUp = false;
+      clearLongPress();
+      if (ghost) { ghost.remove(); ghost = null; }
     });
   }
 
