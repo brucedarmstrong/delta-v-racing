@@ -82,6 +82,35 @@
   pointer-events: none;
 }
 
+/* Hackathon result badge (Honorable Mention, Reddit's "Games with a Hook") —
+   a permanent corner ribbon, not a dismissible notice. Classic corner-ribbon
+   recipe: an oversized strip rotated -45deg and pinned across the top-left
+   corner; .app's overflow:hidden (see above) clips it flush to both edges
+   regardless of viewport width, so the exact top/left/width values below
+   just need to be long enough to reach past both edges at the narrowest
+   supported width. */
+.winner-sash {
+  position: absolute;
+  top: 20px;
+  left: -64px;
+  width: 220px;
+  padding: 5px 0;
+  background: #f0c419;
+  border-top: 1px solid #fce8a0;
+  border-bottom: 1px solid #a37c00;
+  color: #241a00;
+  font-family: "Arial Black", Arial, sans-serif;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-align: center;
+  text-transform: uppercase;
+  transform: rotate(-45deg);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.55);
+  z-index: 5;
+  pointer-events: none;
+}
+
 .content {
   display: flex;
   flex-direction: column;
