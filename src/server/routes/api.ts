@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { context, redis, reddit } from '@devvit/web/server';
 import { publishDailyTrackPost, todayDateStr } from '../core/dailyPost';
+import { isTelemetryEvent, recordTelemetryEvent, fetchTelemetrySummary } from '../core/telemetry';
 import type {
   AiGhostRequest,
   AiGhostResponse,
@@ -48,6 +49,8 @@ import type {
   SeedGhostsResponse,
   SeedAiGhostsRequest,
   SeedAiGhostsResponse,
+  TelemetryEventRequest,
+  TelemetrySummaryResponse,
 } from '../../shared/api';
 
 type ErrorResponse = {
@@ -823,6 +826,33 @@ async function isModerator(): Promise<boolean> {
 
 api.get('/user/is-mod', async (c) => {
   return c.json<IsModResponse>({ type: 'is_mod', isMod: await isModerator() });
+});
+
+// ── Telemetry ─────────────────────────────────────────────────────────────────
+// Homegrown event counters (Redis hashes), not Devvit's official Journeys
+// telemetry — Journeys requires a reviewed/approved event map and an
+// allowlist before any events register, which doesn't fit lightweight
+// product-usage counters like "opened the editor". No login required; a
+// count is a count regardless of who's looking.
+
+api.post('/telemetry', async (c) => {
+  let body: TelemetryEventRequest;
+  try { body = await c.req.json(); } catch {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Invalid JSON' }, 400);
+  }
+  if (!isTelemetryEvent(body.event)) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Unknown event' }, 400);
+  }
+  await recordTelemetryEvent(body.event);
+  return c.json({ type: 'telemetry_ack' });
+});
+
+api.get('/telemetry/summary', async (c) => {
+  if (!(await isModerator())) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'Moderator access required' }, 403);
+  }
+  const { alltime, today, date } = await fetchTelemetrySummary();
+  return c.json<TelemetrySummaryResponse>({ type: 'telemetry_summary', alltime, today, date });
 });
 
 api.delete('/community-track/:id', async (c) => {

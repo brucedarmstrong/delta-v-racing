@@ -298,3 +298,41 @@ export type DailyTracksResponse = {
   type:    'daily_tracks';
   entries: DailyTrackEntry[];
 };
+
+// ── Telemetry ─────────────────────────────────────────────────────────────────
+
+// Fixed vocabulary, validated server-side (see isTelemetryEvent in
+// server/core/telemetry.ts) so a compromised/hostile client can't write
+// arbitrary field names into the telemetry hashes.
+export const TELEMETRY_EVENTS = [
+  'app_opened',
+  'editor_opened',
+  'piece_placed',
+  'piece_deleted',
+  'draft_saved',
+  'ai_verify_pass',
+  'ai_verify_fail',
+  'track_uploaded',
+  'track_uploaded_as_user',
+  'race_started',
+  'race_finished',
+  'race_crashed',
+  'leaderboard_viewed',
+  'tab_tutorial_viewed',
+  'tab_community_viewed',
+  'tab_drafts_viewed',
+  'tab_daily_viewed',
+] as const;
+
+export type TelemetryEvent = typeof TELEMETRY_EVENTS[number];
+
+export type TelemetryEventRequest = {
+  event: TelemetryEvent;
+};
+
+export type TelemetrySummaryResponse = {
+  type:    'telemetry_summary';
+  alltime: Partial<Record<TelemetryEvent, number>>;
+  today:   Partial<Record<TelemetryEvent, number>>;
+  date:    string; // YYYY-MM-DD the "today" bucket corresponds to
+};

@@ -18,6 +18,7 @@ import { getEditorSettings, setEditorSettings, type EditorSettings } from '../tr
 import { PhaserStarField } from '../starfield';
 import type { TrackPayload } from '../track/TrackUpload';
 import { isSfxMuted, setSfxMuted } from '../audio/Sfx';
+import { logEvent } from '../track/Telemetry';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -590,6 +591,8 @@ export class TrackEditor extends Scene {
   }
 
   create(): void {
+    logEvent('editor_opened');
+
     const cam = this.cameras.main;
     cam.setBackgroundColor(BG);
     cam.setZoom(0.65);
@@ -2221,6 +2224,7 @@ export class TrackEditor extends Scene {
 
     const piece: PlacedPiece = { ...def, x: newX, y: newY, rotation: newRot };
     this.pieces.push(piece);
+    logEvent('piece_placed');
     const idx = this.pieces.length - 1;
     this.updateBarrierImg();
     this.selectPiece(idx);
@@ -2269,6 +2273,7 @@ export class TrackEditor extends Scene {
   private deletePiece(idx: number): void {
     this.spawnPieceDeleteFade(this.pieces[idx]);
     this.pieces.splice(idx, 1);
+    logEvent('piece_deleted');
     if (this.selection?.kind === 'piece') {
       const si = this.selection.idx;
       if (si === idx) {
@@ -3355,6 +3360,7 @@ export class TrackEditor extends Scene {
         if (!sameTrack) this.verified = false; // forked draft — not yet tested under its own id
         overlay.remove();
         this.showToast(sameTrack ? 'Track saved' : 'Saved as new track');
+        logEvent('draft_saved');
       } catch (err) {
         status.textContent = err instanceof Error ? err.message : 'Save failed — try again.';
         saveBtn.disabled = false; cancelBtn.disabled = false;

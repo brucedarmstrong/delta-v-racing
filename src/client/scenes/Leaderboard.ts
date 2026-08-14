@@ -1,6 +1,7 @@
 import { Scene } from 'phaser';
 import { username } from '../devvitContext';
 import type { OverallLeaderboardEntry, OverallLeaderboardResponse } from '../../shared/api';
+import { logEvent } from '../track/Telemetry';
 
 const BG       = 0x0a0a16;
 const SURFACE  = 0x12122a;
@@ -22,6 +23,8 @@ export class Leaderboard extends Scene {
   constructor() { super('Leaderboard'); }
 
   create() {
+    logEvent('leaderboard_viewed');
+
     const cam = this.cameras.main;
     cam.setBackgroundColor(BG);
     cam.setScroll(0, 0);

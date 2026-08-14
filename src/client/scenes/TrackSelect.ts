@@ -12,13 +12,15 @@ import {
   type TrackPayload,
 } from '../track/TrackUpload';
 import { showDailyCalendarDialog } from '../track/DailyCalendar';
+import { showTelemetryStatsDialog } from '../track/TelemetryStats';
 import { fetchRaceGhosts } from '../track/RaceGhosts';
 import { deserializeGhost, serializeGhost } from '../track/GhostData';
 import { generateAndUploadAiGhosts } from '../track/AiGhost';
 import { solveTrack } from '../track/GhostSolver';
 import { navigateTo } from '@devvit/web/client';
 import { username, isLoggedIn } from '../devvitContext';
-import type { CommunityTrackMeta, LeaderboardEntry, LeaderboardResponse, DailyTrackEntry } from '../../shared/api';
+import type { CommunityTrackMeta, LeaderboardEntry, LeaderboardResponse, DailyTrackEntry, TelemetryEvent } from '../../shared/api';
+import { logEvent } from '../track/Telemetry';
 
 const BG         = 0x0a0a16;
 const SURFACE    = 0x12122a;
@@ -32,6 +34,13 @@ const HEADER_H = 60;
 const TAB_H    = 48;
 
 type Tab = 'tutorial' | 'daily' | 'drafts' | 'community';
+
+const TAB_VIEW_EVENT: Record<Tab, TelemetryEvent> = {
+  tutorial:  'tab_tutorial_viewed',
+  daily:     'tab_daily_viewed',
+  drafts:    'tab_drafts_viewed',
+  community: 'tab_community_viewed',
+};
 const TABS: { id: Tab; label: string }[] = [
   { id: 'tutorial',  label: 'Tutorial'  },
   { id: 'daily',     label: 'Daily'     },
@@ -94,6 +103,8 @@ export class TrackSelect extends Scene {
   }
 
   create() {
+    logEvent(TAB_VIEW_EVENT[this.activeTab]);
+
     const cam = this.cameras.main;
     cam.setBackgroundColor(BG);
     cam.setScroll(0, 0);
@@ -188,6 +199,7 @@ export class TrackSelect extends Scene {
         x: tx, y: tabY, w: tabW, h: TAB_H,
         action: () => {
           this.activeTab = tab.id;
+          logEvent(TAB_VIEW_EVENT[tab.id]);
           this.layout();
         },
       });
@@ -509,15 +521,30 @@ export class TrackSelect extends Scene {
     } else {
       // Daily tab — load schedule from server
       if (this.isMod) {
+        const modBtnRow = document.createElement('div');
+        modBtnRow.style.cssText = 'display:flex;justify-content:center;gap:8px;margin-bottom:14px;';
+
         const manageBtn = document.createElement('button');
         manageBtn.textContent = '📅 Manage Calendar';
         manageBtn.style.cssText = [
-          'display:block', 'margin:0 auto 14px', 'padding:8px 16px',
+          'padding:8px 16px',
           'background:#0a1a28', 'color:#aaddff', 'border:1px solid #335566',
           'border-radius:6px', 'font:bold 13px Arial,sans-serif', 'cursor:pointer',
         ].join(';');
         manageBtn.addEventListener('click', () => showDailyCalendarDialog(() => this.buildList()));
-        el.appendChild(manageBtn);
+        modBtnRow.appendChild(manageBtn);
+
+        const statsBtn = document.createElement('button');
+        statsBtn.textContent = '📊 Stats';
+        statsBtn.style.cssText = [
+          'padding:8px 16px',
+          'background:#0a1a28', 'color:#aaddff', 'border:1px solid #335566',
+          'border-radius:6px', 'font:bold 13px Arial,sans-serif', 'cursor:pointer',
+        ].join(';');
+        statsBtn.addEventListener('click', () => showTelemetryStatsDialog());
+        modBtnRow.appendChild(statsBtn);
+
+        el.appendChild(modBtnRow);
       }
 
       const loading = document.createElement('div');
@@ -1066,6 +1093,7 @@ export class TrackSelect extends Scene {
           // LOOKAHEAD table) instead of the heuristic.
           const ghost = solveTrack(entry, 'skilled', 24);
           if (!ghost) {
+            logEvent('ai_verify_fail');
             aiStatusEl.textContent = 'AI couldn\'t complete this track.';
             aiStatusEl.style.color = '#ffaa44';
             aiStatusEl.style.display = '';
@@ -1073,6 +1101,7 @@ export class TrackSelect extends Scene {
             aiVerifyBtn.disabled = false;
             return;
           }
+          logEvent('ai_verify_pass');
           // Mark verified
           if (draft.local) {
             markLocalDraftVerified(draft.id);
@@ -1189,8 +1218,10 @@ export class TrackSelect extends Scene {
               body: JSON.stringify({ name: entry.name, data, postAsUser }),
             });
             if (!uploadRes.ok) { await restoreOnError(uploadRes); return; }
-            const json = await uploadRes.json() as { id: string; postUrl: string };
+            const json = await uploadRes.json() as { id: string; postUrl: string; postAsUser?: boolean };
             const communityId = json.id;
+            logEvent('track_uploaded');
+            if (json.postAsUser) logEvent('track_uploaded_as_user');
 
             // Transfer the maker's validation ghost from mine-track to community ID.
             let hasGhost = false;

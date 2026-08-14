@@ -4,6 +4,7 @@ import { appVersion, postData } from '../devvitContext';
 import { fetchCommunityTrack } from '../track/TrackUpload';
 import { fetchRaceGhosts } from '../track/RaceGhosts';
 import { PhaserStarField } from '../starfield';
+import { logEvent } from '../track/Telemetry';
 
 const BG      = 0x0a0a16;
 const SURFACE = 0x12122a;
@@ -66,6 +67,8 @@ export class ModeSelect extends Scene {
   constructor() { super('ModeSelect'); }
 
   create(data?: { skipAutoRace?: boolean }) {
+    logEvent('app_opened');
+
     // Deep-link routing — splash secondary buttons set dv-route even on track posts.
     const route     = localStorage.getItem('dv-route');
     const routeMine = localStorage.getItem('dv-route-mine') === '1';

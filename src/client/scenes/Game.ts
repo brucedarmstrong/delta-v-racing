@@ -13,6 +13,7 @@ import { verifyMineTrack, markLocalDraftVerified } from '../track/TrackUpload';
 import { PhaserStarField } from '../starfield';
 import { drawMiniCar } from '../track/CarShape';
 import { playCrash, playCheckpoint, playFinish, playPersonalBest, playPickMove, isSfxMuted, setSfxMuted } from '../audio/Sfx';
+import { logEvent } from '../track/Telemetry';
 
 // ── Grid / camera constants ────────────────────────────────────────────────────
 const gridPx = 24;
@@ -422,6 +423,7 @@ export class Game extends Scene {
 
     // Show pre-race lineup, then start.
     this.showPreRaceDialog(() => {
+      logEvent('race_started');
       this.time.delayedCall(120, () => { this.framePicker(); });
     });
   }
@@ -957,6 +959,7 @@ export class Game extends Scene {
   // already counted by a preceding commitMove (forced crash).
   private commitCrash(crashGX: number, crashGY: number, countTurn: boolean) {
     if (this.crashing) return;
+    logEvent('race_crashed');
     this.stopPickAnim();
     this.crashing           = true;
     this.pendingForcedCrash = false;
@@ -1357,6 +1360,7 @@ export class Game extends Scene {
 
   private triggerWin(): void {
     if (this.won) return;
+    logEvent('race_finished');
     this.won     = true;
     this.picking = false;
     this.velGfx.clear();
