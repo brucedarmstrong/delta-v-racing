@@ -13,6 +13,17 @@ import { attachGlobalUiClicks } from './audio/Sfx';
 
 attachGlobalUiClicks();
 
+// ── Hackathon result badge ───────────────────────────────────────────────────
+// Every post — the one main hub post AND every individual community/daily
+// track post — renders this same splash entrypoint, so the "Winner" sash
+// must be removed explicitly for track posts rather than only added for the
+// hub post. postData.trackId is the existing discriminator for "this is a
+// track post" used throughout this file (see the attract-thumb and
+// track-info sections below).
+if (postData?.trackId) {
+  document.getElementById('winner-sash')?.remove();
+}
+
 // ── Star field ────────────────────────────────────────────────────────────────
 
 type StarDot   = { x: number; y: number; r: number; baseA: number; twinkleAmt: number; phase: number; freq: number; color: string };
