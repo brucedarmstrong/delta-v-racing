@@ -686,6 +686,13 @@ export class TrackEditor extends Scene {
         this.toggleGroupSelected();
         return;
       }
+      // Hidden dev tool, not an advertised feature — raw track-JSON
+      // export/import for building/inspecting tracks outside the editor.
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        this.showJsonDialog();
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         this.deleteSelection();
@@ -3374,6 +3381,96 @@ export class TrackEditor extends Scene {
     btnRow.appendChild(cancelBtn); btnRow.appendChild(saveBtn);
     card.appendChild(title); card.appendChild(input); card.appendChild(status); card.appendChild(btnRow);
     setTimeout(() => input.focus(), 50);
+  }
+
+  // ── Hidden dev tool: raw track-JSON export/import (Ctrl+Shift+J) ───────────
+  // Not an advertised feature — for building/inspecting tracks by hand outside
+  // the editor. Textarea copy/paste rather than the Clipboard API, since
+  // navigator.clipboard.readText() isn't reliably available inside Reddit's
+  // sandboxed webview iframe — same reasoning as the migration dialog in
+  // splash.ts, which this mirrors.
+  private showJsonDialog(): void {
+    const overlay = this.mkOverlay();
+    const card    = this.mkCard(overlay);
+    card.style.width = 'min(520px, calc(100% - 32px))';
+
+    const title = document.createElement('div');
+    title.textContent = 'Track JSON (dev)';
+    title.style.cssText = 'font:bold 18px "Arial Black",Arial,sans-serif;color:#e8e8ff;text-align:center;';
+    card.appendChild(title);
+
+    const status = document.createElement('div');
+    status.style.cssText = 'font:12px Arial,sans-serif;color:#ff9966;text-align:center;min-height:1.2em;';
+    card.appendChild(status);
+
+    const exportLabel = document.createElement('div');
+    exportLabel.textContent = 'Export (current track — click to select all, then copy)';
+    exportLabel.style.cssText = 'font:12px Arial,sans-serif;color:#8888aa;';
+    card.appendChild(exportLabel);
+
+    const exportArea = document.createElement('textarea');
+    exportArea.readOnly = true;
+    exportArea.style.cssText = 'width:100%;height:120px;box-sizing:border-box;font:11px monospace;background:#0a0a1a;color:#aaccff;border:1px solid #444488;border-radius:6px;padding:8px;';
+    const exportPayload: TrackPayload = {
+      startX: this.curStartX, startY: this.curStartY, startHeading: this.curStartH,
+      pieces: this.pieces,
+      markers: this.finishMarker ? [this.finishMarker, ...this.checkpoints] : [...this.checkpoints],
+    };
+    exportArea.value = JSON.stringify(exportPayload);
+    exportArea.addEventListener('focus', () => exportArea.select());
+    card.appendChild(exportArea);
+
+    const importLabel = document.createElement('div');
+    importLabel.textContent = 'Import (replaces the current track — undoable with Ctrl+Z)';
+    importLabel.style.cssText = 'font:12px Arial,sans-serif;color:#8888aa;';
+    card.appendChild(importLabel);
+
+    const importArea = document.createElement('textarea');
+    importArea.placeholder = 'Paste track JSON here…';
+    importArea.style.cssText = 'width:100%;height:120px;box-sizing:border-box;font:11px monospace;background:#0a0a1a;color:#aaccff;border:1px solid #444488;border-radius:6px;padding:8px;';
+    card.appendChild(importArea);
+
+    const btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;gap:10px;';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = 'Close';
+    closeBtn.style.cssText = 'flex:1;padding:10px;border-radius:6px;border:1px solid #444466;background:#1a1a2a;color:#aaaacc;font:14px Arial,sans-serif;cursor:pointer;';
+    closeBtn.addEventListener('click', () => overlay.remove());
+
+    const importBtn = document.createElement('button');
+    importBtn.textContent = 'Import';
+    importBtn.style.cssText = 'flex:1;padding:10px;border-radius:6px;border:1px solid #336633;background:#0a2a0a;color:#66ff99;font:bold 14px Arial,sans-serif;cursor:pointer;';
+    importBtn.addEventListener('click', () => {
+      let parsed: Partial<TrackPayload>;
+      try { parsed = JSON.parse(importArea.value); } catch {
+        status.textContent = 'Invalid JSON.';
+        return;
+      }
+      if (!Array.isArray(parsed.pieces)) {
+        status.textContent = 'Missing a "pieces" array.';
+        return;
+      }
+      const markers = parsed.markers ?? [];
+      this.saveUndo();
+      this.restoreSnapshot({
+        pieces:       parsed.pieces,
+        finishMarker: markers.find(m => m.kind === 'finish') ?? null,
+        checkpoints:  markers.filter(m => m.kind === 'checkpoint'),
+        startX:       parsed.startX ?? DEFAULT_START_X,
+        startY:       parsed.startY ?? DEFAULT_START_Y,
+        startHeading: parsed.startHeading ?? DEFAULT_START_H,
+        selection:    null,
+      });
+      const b = trackBounds(this.pieces);
+      this.cameras.main.centerOn(b.cx, b.cy);
+      overlay.remove();
+      this.showToast('Track imported');
+    });
+
+    btnRow.appendChild(closeBtn);
+    btnRow.appendChild(importBtn);
+    card.appendChild(btnRow);
   }
 
   private showConfirm(msg: string, actionLabel: string, onConfirm: () => void): void {
