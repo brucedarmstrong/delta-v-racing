@@ -3,3 +3,4 @@ node_modules
 dist
 .env
 tools/community-exports.json
+__pycache__/
