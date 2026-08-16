@@ -66,6 +66,7 @@ CORRIDOR = HALF_TRACK * 2  # 106 — wall centreline to wall centreline
 STRAIGHT_LEN = {25: 30, 50: 60, 75: 90, 100: 120}
 CORNER_RADII = {"corner": 60, "big_corner": 180, "huge_corner": 540}  # clR
 CORNER_OUTER_R = {"corner": 113, "big_corner": 233, "huge_corner": 593}
+CORNER_INNER_R = {"corner": 7, "big_corner": 127, "huge_corner": 487}
 CORNER_ANGLES = (15, 30, 45, 60, 75, 90)
 MAX_PIECES = 120           # TrackEditor.ts MAX_PIECES
 CANVAS_PAD = 28             # TrackCanvasRenderer.ts PAD
@@ -901,9 +902,120 @@ def track_bounds(pieces):
     return minx, miny, maxx, maxy
 
 
+# ── Corridor overlap detection ────────────────────────────────────────────────
+# The fitter only reasons about the traced centerline and local heading
+# closure — it has no notion of whether two DISTANT parts of the circuit
+# (e.g. a tight chicane swinging back near an earlier straight) end up
+# physically overlapping in world space. That class of bug doesn't show up
+# in the centerline preview.
+#
+# The natural-sounding approach — render each piece's walls (ported from
+# addPiecePaths() in TrackBarrierCanvas.ts) and test every pair of wall
+# segments for a crossing — has a real blind spot: two exactly parallel or
+# collinear overlapping segments never "cross" (their line-line determinant
+# is zero), so a straight sitting squarely on top of another straight is
+# invisible to a crossing test. That's not a hypothetical edge case — a road
+# overlapping another road is *more* likely to be near-parallel than to cross
+# at a sharp angle. Verified this failure mode directly: two identical
+# straights placed exactly on top of each other produced zero detected
+# crossings with the segment-intersection approach.
+#
+# What actually matters — do the two DRIVABLE CORRIDORS occupy the same
+# space? — turns out to be simpler to answer directly: two 106px-wide
+# corridors physically overlap iff their centerlines pass within 106px of
+# each other. So: sample each piece's own centerline (independent of any
+# chain cursor — a placed piece's x/y/rotation fully determines it), and
+# flag any pair whose closest approach is under CORRIDOR. Verified against
+# a controlled pair of parallel synthetic straights: flags every offset
+# below 106px, clears at exactly 106px and above.
+#
+# The remaining problem is excluding pieces that are SUPPOSED to be close —
+# chain neighbors, which naturally run near each other around a tight
+# corner (not just touch at one exact point; a whole corner's worth of
+# nearby pieces legitimately sits within one corridor-width of its
+# neighbors). A first attempt tried to infer "is this a legitimate
+# connection" from how close two pieces' entry/exit points are — this fails
+# badly in tight/short-piece clusters (a compact chicane) where many
+# UNRELATED pieces' endpoints coincidentally fall within any reasonable
+# epsilon of each other, producing a densely over-connected graph (nodes
+# with 4-5 "neighbors" instead of 2) that silenced almost everything.
+#
+# What actually works: pieces are simply excluded by ARRAY-INDEX proximity
+# (circular, since the track is a closed loop). This is exact — not a
+# heuristic — because find_corridor_overlaps is only ever called on a
+# `pieces` list built by TrackFitter._build()'s sequential chain_piece()
+# calls, so array order IS true physical chain order by construction.
+# Verified against a synthetic multi-piece chicane (tight corners packed
+# close together, the exact shape of geometry that breaks the endpoint-
+# matching approach): zero false positives once HOP_EXCLUDE is large enough
+# to span one corner complex; a piece cloned onto a topologically-distant
+# piece's position is still caught. NOTE: this means the hop-exclusion is
+# only meaningful for a fresh sequential fit — running it on a hand-edited/
+# reordered piece list (e.g. one pasted back from the editor after manual
+# rearranging) can misfire right at the reordered boundary, since the
+# array position no longer matches the true chain position there.
+HOP_EXCLUDE = 5
+
+def piece_centerline_samples(piece, n=10):
+    """[(t, world_point), ...] along this piece's own centerline, t in
+    [0, 1] from entry to exit — independent of chain order, since a placed
+    piece's x/y/rotation already fully determines its shape in world space."""
+    c = connectors(piece)
+    rex, rey = rotate_cw(c["entryX"], c["entryY"], piece["rotation"])
+    entry = (piece["x"] + rex, piece["y"] + rey)
+    if piece["type"] == "straight":
+        rxx, rxy = rotate_cw(c["exitX"], c["exitY"], piece["rotation"])
+        exit_ = (piece["x"] + rxx, piece["y"] + rxy)
+        return [(k / n, (entry[0] + (exit_[0] - entry[0]) * k / n,
+                          entry[1] + (exit_[1] - entry[1]) * k / n)) for k in range(n + 1)]
+    pts = [(0.0, entry)]
+    for k in range(1, n + 1):
+        frac = k / n
+        part = dict(piece)
+        part["angle"] = piece["angle"] * frac
+        cc = connectors(part)
+        rxx, rxy = rotate_cw(cc["exitX"], cc["exitY"], piece["rotation"])
+        pts.append((frac, (piece["x"] + rxx, piece["y"] + rxy)))
+    return pts
+
+
+def find_corridor_overlaps(pieces, clearance=CORRIDOR, hop_exclude=HOP_EXCLUDE, samples=10):
+    """Returns [(piece_i, piece_j, (x, y), dist_px), ...] for pairs of
+    pieces more than hop_exclude apart in the (circular) sequence whose
+    centerlines pass within `clearance` of each other."""
+    per_piece = [piece_centerline_samples(p, samples) for p in pieces]
+    centers = []
+    for samp in per_piece:
+        cx = sum(pt[0] for _t, pt in samp) / len(samp)
+        cy = sum(pt[1] for _t, pt in samp) / len(samp)
+        r = max(math.hypot(pt[0] - cx, pt[1] - cy) for _t, pt in samp)
+        centers.append((cx, cy, r))
+
+    found = []
+    n = len(pieces)
+    for i in range(n):
+        cx_i, cy_i, r_i = centers[i]
+        for j in range(i + 1, n):
+            hop = min(j - i, n - (j - i))
+            if hop <= hop_exclude:
+                continue
+            cx_j, cy_j, r_j = centers[j]
+            if math.hypot(cx_i - cx_j, cy_i - cy_j) > r_i + r_j + clearance:
+                continue  # broad-phase reject
+            best_d, best_pt = float("inf"), None
+            for _t1, p1 in per_piece[i]:
+                for _t2, p2 in per_piece[j]:
+                    d = math.hypot(p1[0] - p2[0], p1[1] - p2[1])
+                    if d < best_d:
+                        best_d, best_pt = d, ((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2)
+            if best_d < clearance:
+                found.append((i, j, best_pt, best_d))
+    return found
+
+
 # ── Preview rendering ──────────────────────────────────────────────────────────
 
-def render_preview(poly, pieces, start_pose, corridor_width, out_path):
+def render_preview(poly, pieces, start_pose, corridor_width, out_path, overlaps=None):
     xs = [p[0] for p in poly]
     ys = [p[1] for p in poly]
     pad = 80
@@ -934,6 +1046,11 @@ def render_preview(poly, pieces, start_pose, corridor_width, out_path):
 
     si = to_img((start_pose[0], start_pose[1]))
     dr.ellipse([si[0] - 5, si[1] - 5, si[0] + 5, si[1] + 5], outline=(0, 230, 255), width=2)
+
+    for _i, _j, pt, _d in overlaps or []:
+        op = to_img(pt)
+        dr.ellipse([op[0] - 10, op[1] - 10, op[0] + 10, op[1] + 10], outline=(255, 40, 40), width=3)
+
     img.save(out_path)
 
 
@@ -1001,7 +1118,10 @@ def main() -> int:
     payload = emit_payload(pieces, start_pose, ref_point, meta)
 
     out_path.write_text(json.dumps(payload))
-    render_preview(fitter.poly, pieces, start_pose, args.corridor_width, preview_path)
+    log("checking for corridor overlaps between non-adjacent pieces...")
+    overlaps_fit_space = find_corridor_overlaps(pieces)
+    render_preview(fitter.poly, pieces, start_pose, args.corridor_width, preview_path,
+                    overlaps=overlaps_fit_space)
 
     n_straight = sum(1 for p in pieces if p["type"] == "straight")
     n_corner = len(pieces) - n_straight
@@ -1022,6 +1142,22 @@ def main() -> int:
     elif canvas_area > IOS_CANVAS_LIMIT_PX * 0.9:
         print(f"NOTE: render canvas ~{canvas_area / 1e6:.1f}MP is close to the ~16.7MP iOS limit — "
               f"worth checking on a real iOS device.")
+    if overlaps_fit_space:
+        # Report in the JSON's own (translated) coordinate space, not the
+        # fitter's internal one, so these numbers match what you'll see
+        # selecting pieces in the editor.
+        overlaps_out_space = find_corridor_overlaps(payload["pieces"])
+        print(f"WARNING: {len(overlaps_out_space)} corridor overlap(s) found — two pieces' drivable "
+              f"surfaces physically occupy the same space even though they aren't adjacent in the "
+              f"sequence (see the red circles in {preview_path}). The fitter only closes the loop's "
+              f"centerline/heading; it doesn't know about this. Fix in the editor by nudging/"
+              f"rerouting one of the pieces (Ctrl+Z-safe) — this exact kind of overlap has happened "
+              f"before around a tight chicane swinging back near another straight:")
+        for i, j, pt, dist in overlaps_out_space:
+            pi, pj = payload["pieces"][i], payload["pieces"][j]
+            print(f"  piece {i} ({pi['type']} @ {pi['x']:.0f},{pi['y']:.0f}) x "
+                  f"piece {j} ({pj['type']} @ {pj['x']:.0f},{pj['y']:.0f}) at ~({pt[0]:.0f},{pt[1]:.0f}) "
+                  f"(centerlines {dist:.0f}px apart, corridor needs {CORRIDOR:.0f}px)")
     return 0
 
 
