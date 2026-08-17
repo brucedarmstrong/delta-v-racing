@@ -645,57 +645,38 @@ class TrackFitter:
         k80 = ks[min(len(ks) - 1, int(len(ks) * 0.8))]
         return math.degrees(1.0) / k80 if k80 > 1e-6 else 1e9
 
-    def _split_sub(self, z):
-        """Recursively split large monotone subs (blended corner complexes,
-        e.g. approach + hairpin) at the flattest interior point, so each
-        part gets its own radius fit and straight padding."""
-        mag = abs(z["dh_snap"])
-        if mag < 120:
-            return [z]
-        r = self._sub_radius(z)
-        fam_r = min(CORNER_RADII.values(), key=lambda cr: abs(math.log(cr / r)))
-        if z["arclen"] < 1.4 * fam_r * math.radians(mag):
-            return [z]
+    def _split_at(self, z, m):
+        """Split sub-zone z at polyline index m into two child subs. Returns
+        None if the split is degenerate (index out of range, near-zero
+        angle on either side, or opposite-signed halves — the latter would
+        mean m sits at a genuine direction reversal, which isn't a valid
+        split point for what's supposed to be a single-direction corner)."""
         i0, i1 = z["i0"], z["i1"]
-        lo = i0 + max(3, (i1 - i0) // 6)
-        hi = i1 - max(3, (i1 - i0) // 6)
-        if hi <= lo:
-            return [z]
-        m = min(range(lo, hi + 1), key=lambda i: abs(self.kap[i % self.n]))
+        if not (i0 < m < i1):
+            return None
         dh1 = sum(sdiff(self.tang[(i + 1) % self.n], self.tang[i % self.n]) for i in range(i0, m))
         dh2 = z["dh"] - dh1
-        if abs(dh1) < 20 or abs(dh2) < 20 or dh1 * dh2 < 0:
-            return [z]
+        if abs(dh1) < 15 or abs(dh2) < 15 or dh1 * dh2 < 0:
+            return None
         z1 = {"dh": dh1, "arclen": (m - i0) * self.spacing, "i0": i0, "i1": m,
               "dh_snap": round(dh1 / 15) * 15}
         z2 = {"dh": dh2, "arclen": (i1 - m) * self.spacing, "i0": m, "i1": i1,
               "dh_snap": z["dh_snap"] - z1["dh_snap"]}
         if z1["dh_snap"] == 0 or z2["dh_snap"] == 0:
-            return [z]
-        return self._split_sub(z1) + self._split_sub(z2)
+            return None
+        return z1, z2
 
-    def _corner_pieces(self, z, h_in):
-        """Pieces for one monotone sub-zone entered at heading h_in.
-
-        The sub-zone blends a genuine corner with straight-ish approach on
-        either side, so: pick the corner family from PEAK (robust) curvature
-        over the sub's range, then SOLVE lead/tail straight lengths so the
-        emitted sequence's endpoint displacement matches the real sub-zone's
-        endpoints (A->B) exactly. Symmetric arc-length padding isn't enough —
-        it preserves path length but not the chord, and any radius mismatch
-        would displace the whole rest of the chain by hundreds of px.
-        """
+    def _build_core(self, z):
+        """The corner-family piece sequence for one sub-zone, with no lead/
+        tail padding — see _corner_pieces for why the family comes from
+        PEAK (robust) curvature."""
         left = z["dh_snap"] < 0
         mag = abs(z["dh_snap"])
         if mag == 0:
             return []
         radius_peak = self._sub_radius(z)
-
         core: list[dict] = []
         if radius_peak > 700:
-            # Gentle drift: no catalog arc matches this curvature, and
-            # stacking 540px-radius corners would badly overshoot it — use
-            # straights punctuated by lone 15-degree huge corners instead.
             n = int(round(mag / 15))
             arc_len = CORNER_RADII["huge_corner"] * math.radians(15)
             gap_each = max(0.0, z["arclen"] - n * arc_len) / max(1, n)
@@ -716,7 +697,16 @@ class TrackFitter:
                     p["flip"] = True
                 core.append(p)
                 left_mag -= a
+        return core
 
+    def _solve_lead_tail(self, z, h_in, core):
+        """Lead/tail straight lengths (l1, l2) so core, entered at h_in,
+        connects z's real endpoints A->B exactly (or as closely as a
+        degenerate near-180-degree system allows — see the fallback below).
+        Also returns whether either raw solved length came out negative
+        (clamped to 0 by the caller) — a strong signal this core is a poor
+        geometric fit for the real chord, used by _split_sub to decide
+        whether to keep splitting rather than accept a bad fit."""
         a_pt = self.poly[z["i0"] % self.n]
         b_pt = self.poly[z["i1"] % self.n]
         end = chain_pose_only((0.0, 0.0, h_in), core)
@@ -738,6 +728,69 @@ class TrackFitter:
             l2 = 0.0
             if l1 < 0:
                 l1, l2 = 0.0, -l1
+        clamped = l1 < 0 or l2 < 0
+        return l1, l2, clamped
+
+    def _split_sub(self, z):
+        """Recursively split large monotone subs (blended corner complexes,
+        e.g. approach + hairpin) so each part gets its own radius fit and
+        straight padding — a single family/radius fit badly on a big,
+        non-uniformly-curving sweep (a hairpin's apex is much tighter than
+        its approach/exit).
+
+        Accept a zone as final only if BOTH: (a) a rough arclen-vs-family
+        sanity check passes, and (b) the ACTUAL lead/tail solve (the same
+        one _corner_pieces uses — reused here, not approximated, since the
+        arclen check alone let a 195-degree sweep through that needed
+        1354px of straight padding on a 736px arc — over 100% of its own
+        length — to fake-fit a single family/radius) doesn't need excessive
+        padding or a negative-length clamp. h_in doesn't matter for this
+        check: only relative geometry affects the padding magnitude, and
+        rotating the reference frame doesn't change that.
+
+        Prefers splitting at a genuinely flat interior point (a real
+        straight-ish inflection, e.g. an S-curve joining two corners); when
+        there isn't one — a continuously-curving shape like a hairpin or
+        loop has no flat spot at all — falls back to an arc-length midpoint
+        split so a large zone always keeps getting smaller instead of
+        giving up and staying one oversized arc."""
+        mag = abs(z["dh_snap"])
+        if mag < 90:
+            return [z]
+        r = self._sub_radius(z)
+        fam_r = min(CORNER_RADII.values(), key=lambda cr: abs(math.log(cr / r)))
+        if z["arclen"] < 1.4 * fam_r * math.radians(mag):
+            core = self._build_core(z)
+            l1, l2, clamped = self._solve_lead_tail(z, 0.0, core)
+            if not clamped and abs(l1) + abs(l2) < 0.6 * z["arclen"]:
+                return [z]
+
+        i0, i1 = z["i0"], z["i1"]
+        lo = i0 + max(3, (i1 - i0) // 6)
+        hi = i1 - max(3, (i1 - i0) // 6)
+        split = None
+        if hi > lo:
+            m = min(range(lo, hi + 1), key=lambda i: abs(self.kap[i % self.n]))
+            split = self._split_at(z, m)
+        if split is None:
+            split = self._split_at(z, (i0 + i1) // 2)
+        if split is None:
+            return [z]  # truly can't make progress (e.g. a tiny zone) — keep as-is
+        z1, z2 = split
+        return self._split_sub(z1) + self._split_sub(z2)
+
+    def _corner_pieces(self, z, h_in):
+        """Pieces for one monotone sub-zone entered at heading h_in: the
+        corner-family core (see _build_core) plus lead/tail straights
+        SOLVED (_solve_lead_tail) so the emitted sequence's endpoint
+        displacement matches the real sub-zone's endpoints (A->B) exactly.
+        Symmetric arc-length padding isn't enough — it preserves path
+        length but not the chord, and any radius mismatch would displace
+        the whole rest of the chain by hundreds of px."""
+        core = self._build_core(z)
+        if not core:
+            return []
+        l1, l2, _clamped = self._solve_lead_tail(z, h_in, core)
         return straights_for(max(0.0, l1)) + core + straights_for(max(0.0, l2))
 
     def _build(self, plan, start_pose, tweak=None):
