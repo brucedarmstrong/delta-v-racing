@@ -35,8 +35,8 @@ tools/pixel-picker.py, click that point, and pass its printed (x, y) as
 before any --downsample).
 
 LIMITS WORTH KNOWING:
-- TrackEditor.ts caps a track at 120 pieces (MAX_PIECES) and 20 checkpoints
-  (MAX_CHECKPOINTS). Large/detailed circuits can exceed 120 — this tool
+- TrackEditor.ts caps a track at 150 pieces (MAX_PIECES) and 20 checkpoints
+  (MAX_CHECKPOINTS). Large/detailed circuits can exceed 150 — this tool
   still emits the full fit and prints a warning rather than failing, since
   the editor's own undo-capable import will tell you immediately if it's a
   problem, and it's your call whether to hand-trim afterward.
@@ -68,7 +68,7 @@ CORNER_RADII = {"corner": 60, "big_corner": 180, "huge_corner": 540}  # clR
 CORNER_OUTER_R = {"corner": 113, "big_corner": 233, "huge_corner": 593}
 CORNER_INNER_R = {"corner": 7, "big_corner": 127, "huge_corner": 487}
 CORNER_ANGLES = (15, 30, 45, 60, 75, 90)
-MAX_PIECES = 120           # TrackEditor.ts MAX_PIECES
+MAX_PIECES = 150           # TrackEditor.ts MAX_PIECES
 CANVAS_PAD = 28             # TrackCanvasRenderer.ts PAD
 IOS_CANVAS_LIMIT_PX = 16_777_216  # ~16.7 MP, a commonly-cited iOS WebKit canvas-area cap
 
